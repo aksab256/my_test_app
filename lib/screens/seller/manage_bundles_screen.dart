@@ -13,17 +13,43 @@ import 'package:my_test_app/models/bundle_model.dart';
 import 'package:my_test_app/screens/seller/create_bundle_screen.dart';
 import 'package:my_test_app/utils/bundle_cover_layout.dart';
 
+/// Seller list visibility: every status stays visible except `deleted`.
+/// Unknown/legacy values stay visible (existing behavior preserved).
+bool isSellerBundleListVisible(SellerBundleModel b) => b.status != 'deleted';
+
+/// Filters one stream emission for the Seller Bundles list. Client-side
+/// only: no Firestore query change, no document change, no index impact.
+List<SellerBundleModel> visibleSellerBundles(
+        List<SellerBundleModel> bundles) =>
+    bundles.where(isSellerBundleListVisible).toList();
+
 class ManageBundlesScreen extends StatefulWidget {
   final String sellerId;
-  const ManageBundlesScreen({super.key, required this.sellerId});
+
+  /// Test seam: when provided, the list is driven by this stream and no
+  /// Firestore read happens (mirrors AllBundlesScreen.bundles).
+  final Stream<List<SellerBundleModel>>? bundlesStream;
+
+  const ManageBundlesScreen(
+      {super.key, required this.sellerId, this.bundlesStream});
 
   @override
   State<ManageBundlesScreen> createState() => _ManageBundlesScreenState();
 }
 
 class _ManageBundlesScreenState extends State<ManageBundlesScreen> {
-  final _dataSource = BundleDataSource();
+  late final BundleDataSource _dataSource;
   final _coverService = BundleCoverService();
+
+  @override
+  void initState() {
+    super.initState();
+    // Live Firestore is only touched when no stream is injected, so widget
+    // tests can drive the list without Firebase.
+    if (widget.bundlesStream == null) {
+      _dataSource = BundleDataSource();
+    }
+  }
 
   Future<void> _setStatus(SellerBundleModel b, String status) async {
     try {
@@ -103,7 +129,8 @@ class _ManageBundlesScreenState extends State<ManageBundlesScreen> {
         icon: const Icon(Icons.add),
       ),
       body: StreamBuilder<List<SellerBundleModel>>(
-        stream: _dataSource.streamSellerBundles(widget.sellerId),
+        stream: widget.bundlesStream ??
+            _dataSource.streamSellerBundles(widget.sellerId),
         builder: (context, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -111,7 +138,9 @@ class _ManageBundlesScreenState extends State<ManageBundlesScreen> {
           if (snap.hasError) {
             return Center(child: Text('خطأ: ${snap.error}'));
           }
-          final items = snap.data ?? [];
+          // Client-side only: `deleted` bundles leave the seller list.
+          // No Firestore query change, no document change.
+          final items = visibleSellerBundles(snap.data ?? []);
           if (items.isEmpty) {
             return const Center(
                 child: Text('لا توجد بندلات بعد — أنشئ أول بندل.'));
@@ -167,7 +196,9 @@ class _ManageBundlesScreenState extends State<ManageBundlesScreen> {
   Widget _card(SellerBundleModel b) {
     final isActive = b.status == 'active';
     return Card(
+      key: Key('bundle-card-${b.id}'),
       margin: EdgeInsets.only(bottom: 12.sp),
+      color: isActive ? null : Colors.grey.shade100,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16)),
       child: Padding(
@@ -183,6 +214,22 @@ class _ManageBundlesScreenState extends State<ManageBundlesScreen> {
                     child: Text(b.bundleName,
                         style: const TextStyle(
                             fontWeight: FontWeight.w900, fontSize: 16))),
+                if (!isActive)
+                  Container(
+                    key: Key('bundle-inactive-badge-${b.id}'),
+                    margin: const EdgeInsets.only(left: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade600,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text('غير نشط',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold)),
+                  ),
                 Switch(
                   value: isActive,
                   onChanged: (v) => _setStatus(
