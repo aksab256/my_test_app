@@ -92,6 +92,7 @@ class OfferDataSource {
             minOrder: offer.minOrder,
             maxOrder: offer.maxOrder,
             lowStockThreshold: offer.lowStockThreshold,
+            offerPrice: offer.offerPrice,
             status: offer.status,
             createdAt: offer.createdAt,
             // 💡 استخدام الرابط المُستخلَص والمصحح

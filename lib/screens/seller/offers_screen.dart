@@ -303,6 +303,7 @@ class _EditOfferModalState extends State<_EditOfferModal> {
   late TextEditingController _stockController;
   late TextEditingController _minOrderController;
   late TextEditingController _maxOrderController;
+  late TextEditingController _offerPriceController;
   late String _status;
   bool _isSaving = false;
 
@@ -314,6 +315,7 @@ class _EditOfferModalState extends State<_EditOfferModal> {
     _stockController = TextEditingController(text: unit?.availableStock.toString() ?? "0");
     _minOrderController = TextEditingController(text: widget.offer.minOrder?.toString() ?? "");
     _maxOrderController = TextEditingController(text: widget.offer.maxOrder?.toString() ?? "");
+    _offerPriceController = TextEditingController(text: widget.offer.offerPrice?.toString() ?? "");
     _status = widget.offer.status;
   }
 
@@ -323,11 +325,23 @@ class _EditOfferModalState extends State<_EditOfferModal> {
     _stockController.dispose();
     _minOrderController.dispose();
     _maxOrderController.dispose();
+    _offerPriceController.dispose();
     super.dispose();
   }
 
   Future<void> _updateOffer() async {
     if (!_formKey.currentState!.validate()) return;
+    final double mainPrice = double.parse(_priceController.text);
+    final String offerPriceText = _offerPriceController.text.trim();
+    final double? offerPrice = offerPriceText.isEmpty ? null : double.tryParse(offerPriceText);
+    if (offerPriceText.isNotEmpty && offerPrice == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("سعر العرض غير صالح.")));
+      return;
+    }
+    if (offerPrice != null && offerPrice >= mainPrice) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("سعر العرض الخاص يجب أن يكون أقل من السعر الأصلي للوحدة.")));
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       await widget.dataSource.updateOffer(widget.offer.id!, {
@@ -341,6 +355,7 @@ class _EditOfferModalState extends State<_EditOfferModal> {
         'status': _status,
         'minOrder': int.tryParse(_minOrderController.text),
         'maxOrder': int.tryParse(_maxOrderController.text),
+        'offerPrice': offerPrice ?? FieldValue.delete(),
       });
       widget.onUpdateSuccess();
       Navigator.pop(context);
@@ -385,6 +400,8 @@ class _EditOfferModalState extends State<_EditOfferModal> {
             mainAxisSize: MainAxisSize.min,
             children: [
               CustomInputField(label: "السعر الجديد", controller: _priceController, keyboardType: TextInputType.number, hintText: "أدخل السعر"),
+              SizedBox(height: 2.h),
+              CustomInputField(label: "سعر العرض/الخصم (اختياري)", controller: _offerPriceController, keyboardType: TextInputType.number, hintText: "مثال: 270 (اتركه فارغاً لإلغاء الخصم)"),
               SizedBox(height: 2.h),
               CustomInputField(label: "تعديل الكمية", controller: _stockController, keyboardType: TextInputType.number, hintText: "أدخل الكمية"),
               SizedBox(height: 2.h),
