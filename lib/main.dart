@@ -61,6 +61,7 @@ import 'package:my_test_app/screens/consumer/MarketplaceHomeScreen.dart';
 import 'package:my_test_app/screens/consumer/consumer_purchase_history_screen.dart';
 import 'package:my_test_app/screens/consumer/points_loyalty_screen.dart';
 import 'package:my_test_app/screens/delivery_merchant_dashboard_screen.dart';
+import 'package:my_test_app/screens/delivery_intro_screen.dart';
 import 'package:my_test_app/screens/delivery_settings_screen.dart';
 import 'package:my_test_app/screens/update_delivery_settings_screen.dart';
 import 'package:my_test_app/screens/consumer_orders_screen.dart';
@@ -435,6 +436,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             ConsumerStoreSearchScreen.routeName: (context) => const ConsumerStoreSearchScreen(),
             '/consumer-purchases': (context) => const ConsumerPurchaseHistoryScreen(),
             PointsLoyaltyScreen.routeName: (context) => const PointsLoyaltyScreen(),
+            DeliveryIntroScreen.routeName: (context) => const DeliveryIntroScreen(),
             '/deliverySettings': (context) => const DeliverySettingsScreen(),
             '/deliveryPrices': (context) => const DeliveryMerchantDashboardScreen(),
             '/deliveryMerchantDashboard': (context) => const DeliveryMerchantDashboardScreen(),

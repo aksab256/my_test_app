@@ -146,7 +146,7 @@ class BuyerHeaderWidget extends StatelessWidget {
     final List<Map<String, dynamic>> deliveryItems = [];
 
     if (deliverySettingsAvailable) {
-      deliveryItems.add({'title': 'خدمة الدليفري', 'icon': Icons.local_shipping_rounded, 'route': '/deliverySettings'});
+      deliveryItems.add({'title': 'خدمة الدليفري', 'icon': Icons.local_shipping_rounded, 'route': '/deliveryIntro'});
     }
     if (deliveryPricesAvailable) {
       deliveryItems.add({'title': 'إدارة أسعار الدليفري', 'icon': Icons.price_change_rounded, 'route': '/deliveryPrices'});
