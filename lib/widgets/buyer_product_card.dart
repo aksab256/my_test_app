@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:my_test_app/widgets/quantity_control.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:my_test_app/utils/offer_data_model.dart';
+import 'package:my_test_app/utils/quantity_limits.dart';
 import 'package:my_test_app/providers/product_offers_provider.dart';
 import 'package:my_test_app/providers/cart_provider.dart';
 import 'package:my_test_app/providers/buyer_data_provider.dart';
@@ -40,8 +41,16 @@ class _BuyerProductCardState extends State<BuyerProductCard> {
     // مناطق التوصيل — مفرداته لا تطابق أسماء مناطق GeoJSON.
   }
 
-  void _addToCart(OfferModel offer, int qty) async {
-    if (qty == 0) return;
+  /// يضيف العرض بالكمية المحددة فعلًا. يعيد `true` بعد نجاح الإضافة فقط.
+  Future<bool> _addToCart(OfferModel offer, int qty) async {
+    if (qty < 1) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('اختر كمية صالحة أولاً')),
+        );
+      }
+      return false;
+    }
     double? gateLat; double? gateLng;
     try {
       final buyerProv = Provider.of<BuyerDataProvider>(context, listen: false);
@@ -102,13 +111,22 @@ class _BuyerProductCardState extends State<BuyerProductCard> {
           screen: 'buyer_product_card',
         ),
       );
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
       }
+      return false;
+    }
+  }
+    /* Stale duplicates from the pre-fix catch tail (commented, no effect):
+        return false;
+      }
     }
   }
 
+  @override
+  */
   @override
   Widget build(BuildContext context) {
     final offersProvider = context.watch<ProductOffersProvider>();
@@ -378,9 +396,12 @@ class _BuyerProductCardState extends State<BuyerProductCard> {
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: ElevatedButton(
-                                      onPressed: isOutOfStock ? null : () {
-                                        _addToCart(offer, provider.currentQuantity);
-                                        Navigator.pop(modalContext);
+                                      onPressed: isOutOfStock ? null : () async {
+                                        final int qtyToAdd = effectiveAddQuantity(provider.currentQuantity, minQty: offer.minQty);
+                                        final bool added = await _addToCart(offer, qtyToAdd);
+                                        if (added && modalContext.mounted) {
+                                          Navigator.pop(modalContext);
+                                        }
                                       },
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: Colors.green.shade800,

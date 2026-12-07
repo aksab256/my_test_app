@@ -42,6 +42,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   double _currentCashback = 0.0;
   double _originalOrderTotal = 0.0;
   String _selectedPaymentMethod = 'cash_on_delivery';
+  String _customerNotes = '';
   bool _isConsumer = false;
   bool _useCashback = false;
   bool _isLoading = true;
@@ -237,6 +238,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         // _checkoutOrders كانت قائمة مسطحة، الآن نمرر الهيكل المجمع
         checkoutOrders: _groupedSellerOrders, // 🟢 تم التعديل هنا 🟢
         loggedUser: _loggedUser,
+        customerNotes: _customerNotes,
         originalOrderTotal: _originalOrderTotal,
         currentCashback: _currentCashback,
         finalTotalAmount: _finalTotalAmount,
@@ -311,6 +313,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               // 🟢🟢 التعديل الذي يحل المشكلة: تغيير اسم المعلمة إلى sellerOrders 🟢🟢
               sellerOrders: _groupedSellerOrders, // ✅ تم تصحيح اسم المعلمة هنا
               originalOrderTotal: _originalOrderTotal,
+            ),
+
+            const SizedBox(height: 20),
+            TextField(
+              onChanged: (v) => _customerNotes = v,
+              maxLines: 2,
+              textDirection: TextDirection.rtl,
+              decoration: const InputDecoration(
+                labelText: 'ملاحظات (اختياري)',
+                hintText: 'اكتب أي ملاحظة للبائع أو المورد...',
+                border: OutlineInputBorder(),
+              ),
             ),
 
             const SizedBox(height: 20),

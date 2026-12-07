@@ -51,6 +51,7 @@ class ConsumerOrderModel {
   final double? lat;
   final double? lng;
   final String? specialRequestId;
+  final String? customerNotes;
 
   // الحقول الجديدة لدعم منطق المرتجع
   final bool returnRequested;
@@ -75,6 +76,7 @@ class ConsumerOrderModel {
     this.lat,
     this.lng,
     this.specialRequestId,
+    this.customerNotes,
     this.returnRequested = false,
     this.returnVerificationCode,
   });
@@ -142,6 +144,9 @@ class ConsumerOrderModel {
       lat: extractedLat,
       lng: extractedLng,
       specialRequestId: specialId,
+      customerNotes: (data?['customerNotes'] as String?)?.trim().isNotEmpty == true
+          ? (data?['customerNotes'] as String).trim()
+          : null,
       returnRequested: isReturnReq,
       returnVerificationCode: returnCode,
     );

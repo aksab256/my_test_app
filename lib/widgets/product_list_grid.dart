@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:my_test_app/widgets/buyer_product_card.dart';
 import 'package:my_test_app/providers/product_offers_provider.dart';
 import 'package:my_test_app/providers/buyer_data_provider.dart';
+import 'package:my_test_app/utils/manufacturer_filter.dart';
 import 'package:my_test_app/utils/offer_geo_filter.dart';
 import 'package:my_test_app/utils/seller_geo.dart';
 import 'package:my_test_app/utils/price_display.dart';
@@ -116,8 +117,11 @@ class _ProductListGridState extends State<ProductListGrid> {
 
         // 🎯 تصفية الـ Manufacturer محلياً لو أمكن لتقليل ضغط الـ Query
         var docs = snapshot.data!.docs;
-        if (widget.manufacturerId != null) {
-          docs = docs.where((d) => d['manufacturerId'] == widget.manufacturerId).toList();
+        if (!isShowAllManufacturers(widget.manufacturerId)) {
+          docs = docs.where((d) {
+            final data = d.data() as Map<String, dynamic>;
+            return matchesManufacturerFilter(data, widget.manufacturerId);
+          }).toList();
         }
 
         return FutureBuilder<Set<String>>(

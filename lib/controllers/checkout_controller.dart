@@ -232,6 +232,8 @@ class CheckoutController {
         required double finalTotalAmount,
         required bool useCashback,
         required dynamic selectedPaymentMethod,
+        // ملاحظة العميل (اختيارية): تُحفظ فقط عند وجود نص، وإلا لا تُكتب إطلاقًا.
+        String? customerNotes,
         // Test seams: defaults preserve the production wiring exactly.
         FirebaseFirestore? firestore,
         Future<List<String>> Function(Map<String, dynamic> payload)? secureOrdersHandler,
@@ -251,6 +253,7 @@ class CheckoutController {
 
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
         final String paymentMethodString = selectedPaymentMethod.toString();
+        final String trimmedNotes = (customerNotes ?? '').trim();
         final Map<String, dynamic> safeLoggedUser = Map<String, dynamic>.from(loggedUser);
 
         final String? address = buyerProvider.effectiveAddress;
@@ -415,6 +418,7 @@ class CheckoutController {
                         'status': 'new-order',
                         'orderDate': DateTime.now().toUtc().toIso8601String(),
                         'commissionRateSnapshot': commissionRatesCache[sellerId] ?? 0.0,
+                        'customerNotes': trimmedNotes.isNotEmpty ? trimmedNotes : null,
                         'insurance_points': discountPortion,
                         'cashbackApplied': discountPortion, // تخصيص نقاط أمان للعهدة بشكل لوجستي معتمد
                         'isCashbackUsed': discountUsed > 0,
@@ -484,6 +488,7 @@ class CheckoutController {
                         'supermarketId': sellerId, 
                         'supermarketName': sellerOrder['sellerName'],
                         'supermarketPhone': sellerPhonesCache[sellerId],
+                        'customerNotes': trimmedNotes.isNotEmpty ? trimmedNotes : null,
                         'items': allPaidItems,
                         'subtotalPrice': subtotalPrice,
                         'finalAmount': subtotalPrice - discountPortion,
@@ -502,6 +507,7 @@ class CheckoutController {
                         'paymentMethod': paymentMethodString,
                         'status': 'new-order', 'orderDate': FieldValue.serverTimestamp(),
                         'commissionRate': commissionRatesCache[sellerId] ?? 0.0,
+                        'customerNotes': trimmedNotes.isNotEmpty ? trimmedNotes : null,
                         'insurance_points': discountPortion, // نقاط التأمين لضمان النقل الآمن
                         'isCashbackUsed': discountUsed > 0,
                         'isFinancialSettled': false,

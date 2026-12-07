@@ -87,6 +87,15 @@ QuantityLimits resolveQuantityLimits({
   );
 }
 
+/// الكمية الفعلية للإرسال عند الضغط على «إضافة»:
+/// الحد الأدنى (أو 1 عند غيابه) متى كانت الكمية الحالية أقل منه.
+/// يمنع إرسال كمية صفرية/ناقصة بسبب حالة عرض قديمة (مثل بروفايدر
+/// لم يُحدَّث بعد فتح النافذة)، دون المساس بقواعد التسعير أو المخزون.
+int effectiveAddQuantity(int currentQuantity, {int? minQty}) {
+  final int min = (minQty != null && minQty > 0) ? minQty : 1;
+  return currentQuantity < min ? min : currentQuantity;
+}
+
 /// رسالة عربية واضحة لسبب الرفض، تتضمن الحدود الفعلية.
 String quantityErrorMessage(
   QuantityInvalidReason reason,

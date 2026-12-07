@@ -95,6 +95,29 @@ void main() {
     });
   });
 
+  group('effectiveAddQuantity: كمية الإضافة الافتراضية', () {
+    test('حالة قديمة صفرية بلا حد أدنى -> 1', () {
+      expect(effectiveAddQuantity(0), equals(1));
+    });
+
+    test('حالة قديمة صفرية مع حد أدنى 3 -> 3', () {
+      expect(effectiveAddQuantity(0, minQty: 3), equals(3));
+    });
+
+    test('كمية أقل من الحد الأدنى تُرفع إليه ولا تُرسل ناقصة', () {
+      expect(effectiveAddQuantity(2, minQty: 3), equals(3));
+    });
+
+    test('كمية فوق الحد الأدنى تمر كما هي', () {
+      expect(effectiveAddQuantity(5, minQty: 3), equals(5));
+    });
+
+    test('حد أدنى صفري/سالب يُعامل كغياب (الافتراضي 1)', () {
+      expect(effectiveAddQuantity(0, minQty: 0), equals(1));
+      expect(effectiveAddQuantity(0, minQty: -2), equals(1));
+    });
+  });
+
   group('رسائل واضحة تتضمن الحدود', () {
     test('aboveMax يذكر الحد الفعلي', () {
       final limits =

@@ -76,6 +76,7 @@ void main() {
     double finalTotalAmount = 0,
     bool useCashback = false,
     dynamic selectedPaymentMethod = 'cash',
+    String? customerNotes,
     Future<List<String>> Function(Map<String, dynamic> payload)? secureHandler,
   }) async {
     late BuildContext ctx;
@@ -104,6 +105,7 @@ void main() {
       finalTotalAmount: finalTotalAmount,
       useCashback: useCashback,
       selectedPaymentMethod: selectedPaymentMethod,
+      customerNotes: customerNotes,
       firestore: fake,
       secureOrdersHandler: secureHandler,
     );
@@ -509,6 +511,73 @@ void main() {
       final consumer =
           (await fake.collection('consumers').doc('c1').get()).data()!;
       expect(consumer['cashbackBalance'], 60.0);
+    });
+  });
+
+  group('placeOrder customer notes (optional)', () {
+    testWidgets('persists trimmed notes on the buyer direct path',
+        (tester) async {
+      await fake.collection('sellers').doc('s1').set({'phone': '0111'});
+
+      final ok = await runPlaceOrder(
+        tester,
+        buyer: buyerWithAddress('12 Test St'),
+        checkoutOrders: [
+          sellerOrder(
+            sellerId: 's1',
+            items: [orderItem(productId: 'p1', price: 50.0, quantity: 1)],
+          ),
+        ],
+        customerNotes: '  اتصل قبل التوصيل  ',
+      );
+
+      expect(ok, isTrue);
+      final docs = await docsOf('orders');
+      expect(docs.single.data()['customerNotes'], 'اتصل قبل التوصيل');
+    });
+
+    testWidgets('omits the notes key entirely when empty', (tester) async {
+      await fake.collection('sellers').doc('s1').set({'phone': '0111'});
+
+      final ok = await runPlaceOrder(
+        tester,
+        buyer: buyerWithAddress('12 Test St'),
+        checkoutOrders: [
+          sellerOrder(
+            sellerId: 's1',
+            items: [orderItem(productId: 'p1', price: 50.0, quantity: 1)],
+          ),
+        ],
+        customerNotes: '   ',
+      );
+
+      expect(ok, isTrue);
+      final docs = await docsOf('orders');
+      expect(
+        (docs.single.data() as Map).containsKey('customerNotes'),
+        isFalse,
+      );
+    });
+
+    testWidgets('persists notes on the consumer path', (tester) async {
+      await fake.collection('deliverySupermarkets').doc('sm1').set({});
+
+      final ok = await runPlaceOrder(
+        tester,
+        buyer: buyerWithAddress('Consumer Ave'),
+        loggedUser: buyerUser(id: 'c1', role: 'consumer'),
+        checkoutOrders: [
+          sellerOrder(
+            sellerId: 'sm1',
+            items: [orderItem(productId: 'p1', price: 40.0, quantity: 1)],
+          ),
+        ],
+        customerNotes: 'الدور الثالث',
+      );
+
+      expect(ok, isTrue);
+      final docs = await docsOf('consumerorders');
+      expect(docs.single.data()['customerNotes'], 'الدور الثالث');
     });
   });
 }

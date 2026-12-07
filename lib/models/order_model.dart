@@ -12,6 +12,7 @@ class OrderModel {
   final double grossTotal;
   final double cashbackApplied;
   final double totalAmount;
+  final String? customerNotes;
 
   OrderModel({
     required this.id,
@@ -23,6 +24,7 @@ class OrderModel {
     required this.grossTotal,
     required this.cashbackApplied,
     required this.totalAmount,
+    this.customerNotes,
   });
 
   // 1. الـ Factory الأصلي (للموردين - كولكشن orders)
@@ -52,6 +54,9 @@ class OrderModel {
       sellerId: data['sellerId'] ?? data['vendorId'] ?? '',
       orderDate: finalOrderDate,
       status: validatedStatus,
+      customerNotes: (data['customerNotes'] as String?)?.trim().isNotEmpty == true
+          ? (data['customerNotes'] as String).trim()
+          : null,
       buyerDetails: BuyerDetailsModel.fromMap(data['buyer'] ?? {}),
       items: (data['items'] as List<dynamic>? ?? [])
           .map((item) => OrderItemModel.fromMap(item as Map<String, dynamic>))
@@ -116,6 +121,9 @@ class OrderModel {
       buyerDetails: buyerInfo,
       items: parsedItems,
       grossTotal: subtotal,
+      customerNotes: (data['customerNotes'] as String?)?.trim().isNotEmpty == true
+          ? (data['customerNotes'] as String).trim()
+          : null,
       cashbackApplied: (data['pointsUsed'] as num?)?.toDouble() ?? 0.0,
       totalAmount: netTotal,
     );

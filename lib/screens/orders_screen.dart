@@ -212,6 +212,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   ],
                 ),
                 _buildInfoItem(Icons.location_on, order.buyerDetails.address, Colors.redAccent),
+                if (order.customerNotes != null && order.customerNotes!.isNotEmpty)
+                  _buildInfoItem(Icons.note_outlined, 'ملاحظة العميل: ${order.customerNotes!}', Colors.amber.shade800),
                 SizedBox(height: 2.h),
                 Row(
                   children: [
