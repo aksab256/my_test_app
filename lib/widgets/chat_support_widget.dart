@@ -10,6 +10,11 @@ import 'package:http_parser/http_parser.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:provider/provider.dart';
+import 'package:my_test_app/providers/buyer_data_provider.dart';
+import 'package:my_test_app/providers/cart_provider.dart';
+import 'package:my_test_app/services/shira_action_bridge.dart';
+import 'package:my_test_app/services/user_session.dart';
 
 class ChatSupportWidget extends StatefulWidget {
   final String uid;
@@ -41,6 +46,15 @@ class _ChatSupportWidgetState extends State<ChatSupportWidget>
   String? _currentlyPlayingUrl;
   String? _recordedAudioPath;
 
+  // Shira Buyer Action Bridge: confirmable cart cards with app-side
+  // idempotency (fingerprint log + single-flight + crash reconciliation).
+  // Buyer-only. Never builds cart state — official CartProvider calls only.
+  late final ShiraActionBridge _shiraBridge =
+      ShiraActionBridge(const PrefsShiraActionStore());
+  final Set<String> _shiraBusy = {};
+  final Map<String, String> _shiraNotes = {};
+  final Map<String, Map<String, dynamic>> _shiraFreshShown = {};
+
   // أنيميشن التأثير السحري لجيمناي
   late AnimationController _glowController;
 
@@ -49,6 +63,7 @@ class _ChatSupportWidgetState extends State<ChatSupportWidget>
     super.initState();
     _initAudioPlayer();
     _fetchChatHistory();
+    _reconcileBridge();
     _glowController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 4),
@@ -368,6 +383,18 @@ if (currentUser == null) {
 
 final idToken = await currentUser.getIdToken();
 
+// موقع المشتري الفعّال (GPS الجلسة أولًا ثم العنوان الثابت) — يُرسل لشيرا
+// لفلترة التوصيل الجغرافي بنفس قواعد التطبيق. يُتجاهل بصمت لغير المشتري.
+double? shiraLat;
+double? shiraLng;
+if (widget.role == 'buyer') {
+  try {
+    final buyerProvider = Provider.of<BuyerDataProvider>(context, listen: false);
+    shiraLat = buyerProvider.effectiveLat;
+    shiraLng = buyerProvider.effectiveLng;
+  } catch (_) {}
+}
+
 if (idToken == null || idToken.isEmpty) {
   setState(() {
     _messages.add({
@@ -385,6 +412,10 @@ if (idToken == null || idToken.isEmpty) {
 });
 
         request.fields['uid'] = widget.uid;
+        if (shiraLat != null && shiraLng != null) {
+          request.fields['lat'] = shiraLat.toString();
+          request.fields['lng'] = shiraLng.toString();
+        }
         request.fields['role'] = widget.role;
         if (textMessage.isNotEmpty) {
           request.fields['message'] = textMessage;
@@ -413,6 +444,8 @@ if (idToken == null || idToken.isEmpty) {
 },
           body: jsonEncode({
             "uid": widget.uid,
+            if (shiraLat != null && shiraLng != null) "lat": shiraLat,
+            if (shiraLng != null && shiraLat != null) "lng": shiraLng,
             "role": widget.role,
             "message": textMessage,
           }),
@@ -429,12 +462,27 @@ if (idToken == null || idToken.isEmpty) {
 
         // تأمين وتصفية الاستجابة لمنع عرض نصوص الأخطاء الخام
         String reply = data["fullText"] ?? data["message"] ?? data["reply"] ?? "";
+        // Shira action bridge: keep the raw reply for block parsing, strip
+        // the machine block from user-visible text, bind card to replyId.
+        final String rawReply = reply;
+        final String? shiraReplyId =
+            (data["replyId"] ?? data["reply_id"])?.toString();
+        reply = rawReply
+            .replaceAll(RegExp(r'```shira_action\s*[\s\S]*?```'), '')
+            .trim();
+        if (reply.isEmpty) {
+          reply = rawReply.contains('shira_action')
+              ? 'وصل اقتراح سلة جديد من شيرا — راجعه وأكّد قبل التنفيذ.'
+              : 'تم استلام الطلب وبانتظار رد المساعد، يرجى المحاولة مرة أخرى.';
+        }
         if (reply.isEmpty) {
           reply = "تم استلام الطلب وبانتظار رد المساعد، يرجى المحاولة مرة أخرى.";
         }
 
         final audioUrl = data["audioUrl"] ?? data["audio_url"];
         final fileData = data["file"];
+        final Map<String, dynamic> shiraCard =
+            await _registerShiraCard(rawReply, shiraReplyId);
 
         setState(() {
           _messages.add({
@@ -442,6 +490,7 @@ if (idToken == null || idToken.isEmpty) {
             "text": reply,
             "audioUrl": audioUrl,
             "file": fileData,
+            ...shiraCard,
           });
         });
 
@@ -575,6 +624,12 @@ if (idToken == null || idToken.isEmpty) {
                                         isAudio: msg["isAudio"] ?? false,
                                         audioUrl: msg["audioUrl"],
                                         fileData: msg["file"],
+                                        shiraFp: msg["shiraFp"] as String?,
+                                        shiraAction: msg["shiraAction"] is Map
+                                            ? Map<String, dynamic>.from(
+                                                msg["shiraAction"] as Map)
+                                            : null,
+                                        shiraDup: msg["shiraDup"] == true,
                                       );
                                     },
                                   ),
@@ -783,6 +838,9 @@ if (idToken == null || idToken.isEmpty) {
     bool isAudio = false,
     String? audioUrl,
     Map<String, dynamic>? fileData,
+    String? shiraFp,
+    Map<String, dynamic>? shiraAction,
+    bool shiraDup = false,
   }) {
     final bool isThisPlaying = _isPlayingAudio && _currentlyPlayingUrl == audioUrl;
 
@@ -851,6 +909,8 @@ if (idToken == null || idToken.isEmpty) {
                 ],
               ],
             ),
+            if (shiraFp != null && shiraAction != null)
+              _buildShiraActionCard(shiraFp, shiraAction, shiraDup),
             if (fileData != null && fileData["url"] != null) ...[
               const SizedBox(height: 10),
               Container(
@@ -881,6 +941,507 @@ if (idToken == null || idToken.isEmpty) {
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  // ============ Shira Buyer Action Bridge (buyer-only) ============
+  String get _shiraOwnerId {
+    final o = UserSession.ownerId;
+    if (o != null && o.isNotEmpty) return o;
+    return widget.uid;
+  }
+
+  Future<void> _reconcileBridge() async {
+    if (widget.role != 'buyer') return;
+    try {
+      final moved = await _shiraBridge.reconcileAfterRestart();
+      await _shiraBridge.invalidateOnIdentityChange(
+        ownerId: _shiraOwnerId,
+        uid: widget.uid,
+      );
+      if (moved.isNotEmpty && mounted) {
+        setState(() {
+          _messages.add({
+            'sender': 'bot',
+            'text':
+                'تنبيه: وُجدت عملية سلة غير محسومة من الجلسة السابقة — لن تُنفَّذ تلقائيًا. راجع السلة الحالية قبل أي إجراء جديد.',
+          });
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> _registerShiraCard(
+      String rawReply, String? replyId) async {
+    if (widget.role != 'buyer') return {};
+    if (!rawReply.contains('shira_action')) return {};
+    try {
+      final key = shiraReplyKey(replyId: replyId, replyText: rawReply);
+      final res = await _shiraBridge.registerReply(
+        ownerId: _shiraOwnerId,
+        uid: widget.uid,
+        replyKey: key,
+        replyText: rawReply,
+      );
+      if (res == null) return {};
+      if (res.outcome == ShiraRegisterOutcome.duplicate) {
+        return {
+          'shiraFp': res.record.fingerprint,
+          'shiraAction': res.record.action.toJson(),
+          'shiraDup': true,
+        };
+      }
+      await _shiraBridge.supersedeOlderPending(
+        ownerId: _shiraOwnerId,
+        uid: widget.uid,
+        keepReplyKey: key,
+      );
+      if (mounted) setState(() {});
+      return {
+        'shiraFp': res.record.fingerprint,
+        'shiraAction': res.record.action.toJson(),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  // Fresh official read — the ONLY price/stock source for execution.
+  // Nothing is ever taken from the model block (ids only).
+  Future<Map<String, dynamic>?> _readFreshOffer(
+      String offerId, int unitIndex) async {
+    try {
+      if (offerId.startsWith('bundle:')) return null;
+      final doc = await FirebaseFirestore.instance
+          .collection('productOffers')
+          .doc(offerId)
+          .get();
+      if (!doc.exists) return null;
+      final data = doc.data()!;
+      final units = (data['units'] as List?) ?? const [];
+      if (unitIndex < 0 || unitIndex >= units.length) return null;
+      final unit = Map<String, dynamic>.from(units[unitIndex] as Map);
+      return {
+        'price': (unit['price'] as num?)?.toDouble() ?? 0.0,
+        'stock': (unit['availableStock'] as num?)?.toInt() ?? 0,
+        'status': '${data['status'] ?? ''}',
+        'name': '${data['productName'] ?? 'صنف'}',
+        'unit': '${unit['unitName'] ?? ''}',
+        'imageUrl': '${data['imageUrl'] ?? ''}',
+        'sellerName': '${data['sellerName'] ?? ''}',
+        'sellerId': '${data['sellerId'] ?? ''}',
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  int _shiraLineQty(CartProvider cart, String offerId, int unitIndex) {
+    var sum = 0;
+    for (final order in cart.sellersOrders.values) {
+      for (final item in order.items) {
+        if (!item.isGift &&
+            item.offerId == offerId &&
+            item.unitIndex == unitIndex) {
+          sum += item.quantity;
+        }
+      }
+    }
+    return sum;
+  }
+
+  CartItem? _shiraFindLine(CartProvider cart, String offerId, int unitIndex) {
+    for (final order in cart.sellersOrders.values) {
+      for (final item in order.items) {
+        if (!item.isGift &&
+            item.offerId == offerId &&
+            item.unitIndex == unitIndex) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Official CartProvider calls ONLY — no parallel cart logic.
+  Future<void> _runOfficialCartCall(CartProvider cart,
+      ShiraCommandRecord record, Map<String, dynamic> fresh) async {
+    final a = record.action;
+    switch (a.type) {
+      case ShiraActionType.add:
+        double? lat;
+        double? lng;
+        try {
+          final buyer = Provider.of<BuyerDataProvider>(context, listen: false);
+          lat = buyer.effectiveLat;
+          lng = buyer.effectiveLng;
+        } catch (_) {}
+        final sellerId = (fresh['sellerId'] as String).isNotEmpty
+            ? fresh['sellerId'] as String
+            : a.sellerId;
+        await cart.addItemToCart(
+          offerId: a.offerId,
+          productId: a.productId,
+          sellerId: sellerId,
+          sellerName: fresh['sellerName'] as String,
+          name: fresh['name'] as String,
+          price: (fresh['price'] as num).toDouble(),
+          unit: fresh['unit'] as String,
+          unitIndex: a.unitIndex,
+          quantityToAdd: a.qty,
+          imageUrl: fresh['imageUrl'] as String,
+          userRole: 'buyer',
+          buyerLat: lat,
+          buyerLng: lng,
+        );
+        break;
+      case ShiraActionType.setQty:
+        final line = _shiraFindLine(cart, a.offerId, a.unitIndex);
+        if (line == null) throw Exception('السطر غير موجود في السلة');
+        final delta = a.qty - line.quantity;
+        if (delta == 0) return;
+        if (a.qty <= 0) {
+          await cart.removeItem(line, 'buyer');
+          break;
+        }
+        await cart.changeQty(line, delta, 'buyer');
+        // changeQty refuses silently outside limits — verify, never assume.
+        final check = _shiraFindLine(cart, a.offerId, a.unitIndex);
+        if (check == null || check.quantity != a.qty) {
+          throw Exception('تعذّر ضبط الكمية المطلوبة (خارج الحدود المتاحة)');
+        }
+        break;
+      case ShiraActionType.remove:
+        final line = _shiraFindLine(cart, a.offerId, a.unitIndex);
+        if (line == null) return;
+        await cart.removeItem(line, 'buyer');
+        break;
+      case ShiraActionType.show:
+        return;
+    }
+  }
+
+  Future<void> _confirmShiraAction(String fp) async {
+    if (_shiraBusy.contains(fp)) return; // double-press guard
+    final record = _shiraBridge.cached(fp);
+    if (record == null) return;
+    if (record.action.type == ShiraActionType.show) {
+      setState(() {
+        _shiraNotes[fp] = 'افتح سلة المشتريات من التطبيق لمراجعة الأصناف.';
+      });
+      return;
+    }
+    setState(() => _shiraBusy.add(fp));
+    try {
+      final cart = Provider.of<CartProvider>(context, listen: false);
+      final prevQty = _shiraLineQty(
+          cart, record.action.offerId, record.action.unitIndex);
+
+      // Fresh read at confirm moment — price/stock from server only.
+      final fresh = await _readFreshOffer(
+          record.action.offerId, record.action.unitIndex);
+      if (fresh == null ||
+          '${fresh['status']}' != 'active' ||
+          (fresh['price'] as num).toDouble() <= 0) {
+        setState(() {
+          _shiraNotes[fp] = 'العرض غير متاح حاليًا — لم يتم أي تنفيذ.';
+        });
+        return;
+      }
+      final shown = _shiraFreshShown[fp];
+      if (shown != null) {
+        final gate = checkFreshSnapshot(
+          displayedPrice: (shown['price'] as num).toDouble(),
+          displayedStock: (shown['stock'] as num).toInt(),
+          freshPrice: (fresh['price'] as num).toDouble(),
+          freshStock: (fresh['stock'] as num).toInt(),
+          available: true,
+        );
+        if (gate != FreshCheckOutcome.ok) {
+          setState(() {
+            _shiraFreshShown[fp] = {
+              'price': (fresh['price'] as num).toDouble(),
+              'stock': (fresh['stock'] as num).toInt(),
+            };
+            _shiraNotes[fp] = gate == FreshCheckOutcome.unavailable
+                ? 'العرض أصبح غير متاح — لم يتم أي تنفيذ.'
+                : 'تغيّر السعر أو المخزون قبل التأكيد — راجع الأرقام الجديدة وأكّد مجددًا.';
+          });
+          return;
+        }
+      } else {
+        _shiraFreshShown[fp] = {
+          'price': (fresh['price'] as num).toDouble(),
+          'stock': (fresh['stock'] as num).toInt(),
+        };
+      }
+
+      // Persist `executing` BEFORE the official cart call.
+      final begin = await _shiraBridge.beginExecute(
+        fingerprint: fp,
+        ownerId: _shiraOwnerId,
+        uid: widget.uid,
+        prevQty: prevQty,
+      );
+      if (begin.outcome != ShiraBeginOutcome.ok) {
+        setState(() {
+          _shiraNotes[fp] = begin.outcome == ShiraBeginOutcome.identityChanged
+              ? 'تبدّلت الجلسة/الحساب — أُلغيت العملية.'
+              : 'هذه العملية خارج الحالة القابلة للتنفيذ (مكررة أو محسومة).';
+        });
+        return;
+      }
+      try {
+        await _runOfficialCartCall(cart, record, fresh);
+        final afterQty = _shiraLineQty(
+            cart, record.action.offerId, record.action.unitIndex);
+        final settled = await _shiraBridge.settleAfterAttempt(
+          fingerprint: fp,
+          prevQty: prevQty,
+          currentQty: afterQty,
+          concurrentChange: false,
+        );
+        setState(() {
+          _shiraNotes[fp] =
+              settled?.status == ShiraCommandStatus.completed
+                  ? 'تمت الإضافة إلى السلة بنجاح.'
+                  : 'نتيجة غير متوقعة — راجع السلة.';
+        });
+      } catch (e) {
+        // Official call threw: prove no-op via qty, else `unknown`.
+        var afterQty = prevQty;
+        try {
+          afterQty = _shiraLineQty(
+              cart, record.action.offerId, record.action.unitIndex);
+        } catch (_) {}
+        final settled = await _shiraBridge.settleAfterAttempt(
+          fingerprint: fp,
+          prevQty: prevQty,
+          currentQty: afterQty,
+          concurrentChange: false,
+          error: e,
+        );
+        setState(() {
+          _shiraNotes[fp] =
+              settled?.status == ShiraCommandStatus.failed
+                  ? 'تعذّر التنفيذ: ${'$e'.length > 100 ? '$e'.substring(0, 100) : '$e'}'
+                  : 'عملية غير محسومة بعد خطأ — لن تُعاد تلقائيًا. راجع السلة.';
+        });
+      } finally {
+        _shiraBridge.release(fp);
+      }
+    } finally {
+      if (mounted) setState(() => _shiraBusy.remove(fp));
+    }
+  }
+
+  Future<void> _resolveUnknownShira(String fp) async {
+    if (_shiraBusy.contains(fp)) return;
+    final record = _shiraBridge.cached(fp);
+    if (record == null) return;
+    setState(() => _shiraBusy.add(fp));
+    try {
+      final cart = Provider.of<CartProvider>(context, listen: false);
+      final current = _shiraLineQty(
+          cart, record.action.offerId, record.action.unitIndex);
+      // Manual check only — NEVER re-adds.
+      final res = await _shiraBridge.resolveUnknown(
+        fingerprint: fp,
+        currentQty: current,
+        concurrentChange: false,
+      );
+      setState(() {
+        _shiraNotes[fp] = res?.status == ShiraCommandStatus.completed
+            ? 'تم التحقق: العملية كانت ناجحة.'
+            : res?.status == ShiraCommandStatus.failed
+                ? 'تم التحقق: لم تتم أي إضافة.'
+                : 'لا يمكن الجزم بالنتيجة — تبقى غير محسومة ولا إعادة تلقائية.';
+      });
+    } finally {
+      if (mounted) setState(() => _shiraBusy.remove(fp));
+    }
+  }
+
+  String _shiraTitle(Map<String, dynamic> actionJson) {
+    final t = '${actionJson['action'] ?? ''}';
+    final qty = actionJson['qty'] ?? '';
+    switch (t) {
+      case 'cart.add':
+        return 'إضافة إلى السلة × $qty';
+      case 'cart.setQty':
+        return 'ضبط الكمية إلى $qty';
+      case 'cart.remove':
+        return 'حذف من السلة';
+      case 'cart.show':
+        return 'عرض السلة';
+      default:
+        return 'اقتراح سلة';
+    }
+  }
+
+  Widget _buildShiraActionCard(
+      String fp, Map<String, dynamic> actionJson, bool dup) {
+    final record = _shiraBridge.cached(fp);
+    final status = record?.status;
+    final busy = _shiraBusy.contains(fp);
+    final note = _shiraNotes[fp];
+    final offerId = '${actionJson['offerId'] ?? ''}';
+    final unitIndex =
+        int.tryParse('${actionJson['unitIndex'] ?? -1}') ?? -1;
+
+    Widget body;
+    if (dup) {
+      body = const Text(
+        'تمت معالجة هذا الاقتراح مسبقًا — مرفوض كمكرر.',
+        style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 12.5),
+      );
+    } else if (status == ShiraCommandStatus.completed) {
+      body = const Text(
+        'تم التنفيذ بنجاح.',
+        style: TextStyle(
+            color: Color(0xFF81C995),
+            fontSize: 12.5,
+            fontWeight: FontWeight.bold),
+      );
+    } else if (status == ShiraCommandStatus.failed) {
+      body = const Text(
+        'فشل التنفيذ — لم تتغير السلة.',
+        style: TextStyle(color: Color(0xFFF28B82), fontSize: 12.5),
+      );
+    } else if (status == ShiraCommandStatus.unknown) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'عملية غير محسومة — لن تُعاد تلقائيًا. راجع السلة الحالية.',
+            style: TextStyle(
+                color: Color(0xFFFDD663),
+                fontSize: 12.5,
+                fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          ElevatedButton(
+            onPressed: busy ? null : () => _resolveUnknownShira(fp),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF33394A),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: const Text('تحقق من النتيجة',
+                style: TextStyle(color: Colors.white, fontSize: 12.5)),
+          ),
+        ],
+      );
+    } else if (status == ShiraCommandStatus.superseded) {
+      body = const Text(
+        'حلّ محلّ هذا الاقتراح رد أحدث من شيرا.',
+        style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 12.5),
+      );
+    } else if (status == ShiraCommandStatus.cancelled) {
+      body = const Text(
+        'أُلغيت العملية (تبدّل الحساب أو الجلسة).',
+        style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 12.5),
+      );
+    } else if (busy || status == ShiraCommandStatus.executing) {
+      body = const Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          SizedBox(width: 8),
+          Text('جارٍ التنفيذ...',
+              style: TextStyle(color: Colors.white, fontSize: 12.5)),
+        ],
+      );
+    } else {
+      // pending (default): fresh-gated confirm card.
+      body = FutureBuilder<Map<String, dynamic>?>(
+        future: _readFreshOffer(offerId, unitIndex),
+        builder: (context, snap) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Text('جاري جلب السعر والمخزون الحاليين...',
+                style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 12.5));
+          }
+          final fresh = snap.data;
+          if (fresh == null ||
+              '${fresh['status']}' != 'active' ||
+              (fresh['price'] as num).toDouble() <= 0) {
+            return const Text(
+              'العرض غير متاح حاليًا — لا يمكن التنفيذ.',
+              style: TextStyle(color: Color(0xFFF28B82), fontSize: 12.5),
+            );
+          }
+          final shown = _shiraFreshShown[fp];
+          if (shown == null) {
+            _shiraFreshShown[fp] = {
+              'price': (fresh['price'] as num).toDouble(),
+              'stock': (fresh['stock'] as num).toInt(),
+            };
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${fresh['name']} • ${fresh['unit']} • السعر الحالي: ${fresh['price']} • المتاح: ${fresh['stock']}',
+                style: const TextStyle(
+                    color: Color(0xFFE8EAED), fontSize: 12.5, height: 1.5),
+              ),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: busy ? null : () => _confirmShiraAction(fp),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E88E5),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                ),
+                child: const Text('تأكيد التنفيذ',
+                    style: TextStyle(color: Colors.white, fontSize: 13)),
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141A28),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0x328AB4F8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.shopping_cart_outlined,
+                  size: 16, color: Color(0xFF8AB4F8)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _shiraTitle(actionJson),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          body,
+          if (note != null && note.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(note,
+                style: const TextStyle(
+                    color: Color(0xFF9AA0A6), fontSize: 12)),
+          ],
+        ],
       ),
     );
   }
