@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:my_test_app/services/app_version_service.dart';
 
 class AboutScreen extends StatelessWidget {
   static const routeName = '/about';
@@ -51,7 +52,7 @@ class AboutScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 30),
-              
+
               const Text(
                 'من نحن؟',
                 style: TextStyle(
@@ -64,12 +65,12 @@ class AboutScreen extends StatelessWidget {
                 'تطبيق أسواق أكسب هو منصة تجارة إلكترونية مبتكرة تهدف إلى ربط الموردين، تجار التجزئة، والمستهلكين في منظومة واحدة سهلة وسريعة. نحن نسعى لتوفير تجربة تسوق فريدة تدعم الاقتصاد المحلي وتسهل عملية البيع والشراء.',
                 style: TextStyle(fontSize: 16, height: 1.6),
               ),
-              
+
               const SizedBox(height: 30),
               // 💡 [التصحيح]: تم تغيير دالة _buildSectionTitle لتقبل dynamic icon
               _buildSectionTitle('رؤيتنا وقيمنا', FontAwesomeIcons.handshake),
               const SizedBox(height: 15),
-              
+
               GridView.count(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
@@ -84,11 +85,10 @@ class AboutScreen extends StatelessWidget {
                   _buildFeatureCard(FontAwesomeIcons.circleCheck, 'سهولة الاستخدام', 'واجهة بسيطة تجعل التسوق متعة للجميع.'),
                 ],
               ),
-              
+
               const SizedBox(height: 40),
               _buildSectionTitle('تواصل معنا', FontAwesomeIcons.solidComments),
               const SizedBox(height: 20),
-              
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
@@ -104,12 +104,24 @@ class AboutScreen extends StatelessWidget {
                       label: 'فيسبوك'),
                 ],
               ),
-              
+
               const SizedBox(height: 50),
-              const Center(
-                child: Text(
-                  'إصدار التطبيق 1.0.0',
-                  style: TextStyle(color: Colors.grey, fontSize: 14),
+              // Installed version, read from the OS package — never hardcoded
+              // (see app_version_service.dart). Shows nothing until loaded.
+              Center(
+                child: FutureBuilder<String>(
+                  future: installedAppVersion(),
+                  builder: (context, snapshot) {
+                    if (!snapshot.hasData) return const SizedBox.shrink();
+                    final label = snapshot.data == 'unknown'
+                        ? 'إصدار التطبيق'
+                        : 'إصدار التطبيق ${snapshot.data}';
+                    return Text(
+                      label,
+                      style:
+                          const TextStyle(color: Colors.grey, fontSize: 14),
+                    );
+                  },
                 ),
               ),
             ],
@@ -200,5 +212,3 @@ class AboutScreen extends StatelessWidget {
     );
   }
 }
-
-

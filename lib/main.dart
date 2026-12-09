@@ -31,6 +31,7 @@ import 'package:my_test_app/controllers/seller_dashboard_controller.dart';
 import 'package:my_test_app/models/logged_user.dart';
 import 'package:my_test_app/services/user_session.dart';
 import 'package:my_test_app/models/user_role.dart';
+import 'package:my_test_app/services/app_version_service.dart';
 
 // استيراد الشاشات
 import 'package:my_test_app/screens/login_screen.dart';
@@ -236,12 +237,12 @@ void main() async {
 class MyApp extends StatefulWidget {
   const MyApp({super.key});
 
-  /// Build number of this release. Must match the `+N` suffix of `version`
-  /// in pubspec.yaml. The force-update gate compares it against Firestore
+  /// Installed build number of this release, read from the OS package at
+  /// runtime (see [installedBuildNumber]) — never a hand-maintained
+  /// constant. The force-update gate compares it against Firestore
   /// `app_config/version_control.min_version`: any installed build with a
-  /// lower number is forced to update, so this constant must move with
-  /// every release or the new build would force-update itself.
-  static const int currentBuildNumber = 33;
+  /// lower number is forced to update.
+  static Future<int?> currentBuildNumber() => installedBuildNumber();
   @override
   State<MyApp> createState() => _MyAppState();
 }
@@ -254,9 +255,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Keep in sync with pubspec.yaml version (1.1.2+33).
-    AnalyticsService.configure(appVersion: '1.1.2+33');
-    unawaited(AnalyticsService.logAppOpen());
+    // Version label comes from the installed package itself — never a
+    // hand-maintained string (see app_version_service.dart).
+    unawaited(installedAppVersion().then((v) {
+      AnalyticsService.configure(appVersion: v);
+      AnalyticsService.logAppOpen();
+    }));
   }
   @override
   void dispose() {
@@ -286,7 +290,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       DocumentSnapshot config = await FirebaseFirestore.instance.collection('app_config').doc('version_control').get();
       if (config.exists) {
         int latestVersion = config['min_version'];
-        int currentVersion = MyApp.currentBuildNumber; // Single source of truth above.
+        // Installed build comes from the OS package (single source of truth
+        // in app_version_service.dart), never a hand-maintained constant.
+        final int? currentVersion = await MyApp.currentBuildNumber();
+        if (currentVersion == null) return; // Unknown build: fail open.
         if (currentVersion < latestVersion) {
           _showUpdateDialog(context, config['update_url']);
         }
