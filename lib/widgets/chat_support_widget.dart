@@ -14,7 +14,9 @@ import 'package:provider/provider.dart';
 import 'package:my_test_app/providers/buyer_data_provider.dart';
 import 'package:my_test_app/providers/cart_provider.dart';
 import 'package:my_test_app/services/shira_action_bridge.dart';
+import 'package:my_test_app/services/shira_buyer_draft_context.dart';
 import 'package:my_test_app/services/user_session.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class ChatSupportWidget extends StatefulWidget {
   final String uid;
@@ -54,6 +56,54 @@ class _ChatSupportWidgetState extends State<ChatSupportWidget>
   final Set<String> _shiraBusy = {};
   final Map<String, String> _shiraNotes = {};
   final Map<String, Map<String, dynamic>> _shiraFreshShown = {};
+
+  // Shira Buyer draft continuity (client side, additive): a stable
+  // conversationId is minted once per buyer uid and threaded inside every
+  // outbound message so the stateless backend can keep working the SAME
+  // server draft; a draftId echoed by the model is captured and re-threaded
+  // on the next turn. Nothing here is shown to the user or saved to the
+  // visible history — the trailer travels only in the HTTP request.
+  String? _shiraConversationId;
+  String? _shiraActiveDraftId;
+  bool _shiraBatchBusy = false;
+
+  String get _shiraCtxPrefsKey => 'shira_ctx_${widget.uid}';
+
+  Future<void> _loadShiraDraftSession() async {
+    if (widget.role != 'buyer') return;
+    if (_shiraConversationId != null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_shiraCtxPrefsKey);
+      Map<String, dynamic>? decoded;
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map) decoded = Map<String, dynamic>.from(d);
+      }
+      final session = ShiraDraftSession.fromJson(decoded);
+      _shiraConversationId = session.conversationId;
+      _shiraActiveDraftId = session.activeDraftId;
+    } catch (_) {}
+    if ((_shiraConversationId ?? '').isEmpty) {
+      _shiraConversationId =
+          'c_${widget.uid}_${DateTime.now().millisecondsSinceEpoch}';
+      await _saveShiraDraftSession();
+    }
+  }
+
+  Future<void> _saveShiraDraftSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final session = ShiraDraftSession(
+        conversationId: _shiraConversationId,
+        activeDraftId: _shiraActiveDraftId,
+      );
+      await prefs.setString(
+          _shiraCtxPrefsKey,
+          '{"conversationId":${session.conversationId == null ? 'null' : '"${session.conversationId}"'}'
+          ',"activeDraftId":${session.activeDraftId == null ? 'null' : '"${session.activeDraftId}"'}}');
+    } catch (_) {}
+  }
 
   // أنيميشن التأثير السحري لجيمناي
   late AnimationController _glowController;
@@ -358,6 +408,16 @@ class _ChatSupportWidgetState extends State<ChatSupportWidget>
       isAudio: hasAudio,
     );
 
+    // Draft continuity (buyer only): the context trailer travels ONLY in
+    // the HTTP request — the visible bubble and saved history keep the
+    // clean user text.
+    await _loadShiraDraftSession();
+    final outboundMessage = widget.role == 'buyer'
+        ? attachShiraContext(textMessage,
+            conversationId: _shiraConversationId,
+            draftId: _shiraActiveDraftId)
+        : textMessage;
+
     _messageController.clear();
     final audioToSend = _recordedAudioPath;
     setState(() {
@@ -417,8 +477,8 @@ if (idToken == null || idToken.isEmpty) {
           request.fields['lng'] = shiraLng.toString();
         }
         request.fields['role'] = widget.role;
-        if (textMessage.isNotEmpty) {
-          request.fields['message'] = textMessage;
+        if (outboundMessage.isNotEmpty) {
+          request.fields['message'] = outboundMessage;
         }
 
         final file = await http.MultipartFile.fromPath(
@@ -447,7 +507,7 @@ if (idToken == null || idToken.isEmpty) {
             if (shiraLat != null && shiraLng != null) "lat": shiraLat,
             if (shiraLng != null && shiraLat != null) "lng": shiraLng,
             "role": widget.role,
-            "message": textMessage,
+            "message": outboundMessage,
           }),
         ).timeout(
           const Duration(seconds: 90),
@@ -481,8 +541,21 @@ if (idToken == null || idToken.isEmpty) {
 
         final audioUrl = data["audioUrl"] ?? data["audio_url"];
         final fileData = data["file"];
-        final Map<String, dynamic> shiraCard =
-            await _registerShiraCard(rawReply, shiraReplyId);
+        final List<Map<String, dynamic>> shiraCards =
+            await _registerShiraCards(rawReply, shiraReplyId);
+        final int shiraBadBlocks =
+            shiraCards.isEmpty ? 0 : _shiraFailedBlocks(rawReply);
+
+        // Draft continuity: capture a draftId echoed by the model so the
+        // NEXT turn resumes the same server draft (client-side only —
+        // never shown, never saved to the visible history).
+        if (widget.role == 'buyer') {
+          final capturedDraft = extractDraftIdFromReply(rawReply);
+          if (capturedDraft != null && capturedDraft != _shiraActiveDraftId) {
+            _shiraActiveDraftId = capturedDraft;
+            await _saveShiraDraftSession();
+          }
+        }
 
         setState(() {
           _messages.add({
@@ -490,7 +563,8 @@ if (idToken == null || idToken.isEmpty) {
             "text": reply,
             "audioUrl": audioUrl,
             "file": fileData,
-            ...shiraCard,
+            "shiraCards": shiraCards,
+            if (shiraBadBlocks > 0) "shiraBadBlocks": shiraBadBlocks,
           });
         });
 
@@ -624,16 +698,16 @@ if (idToken == null || idToken.isEmpty) {
                                         isAudio: msg["isAudio"] ?? false,
                                         audioUrl: msg["audioUrl"],
                                         fileData: msg["file"],
-                                        shiraFp: msg["shiraFp"] as String?,
-                                        shiraAction: msg["shiraAction"] is Map
-                                            ? Map<String, dynamic>.from(
-                                                msg["shiraAction"] as Map)
-                                            : null,
-                                        shiraDup: msg["shiraDup"] == true,
+                                        shiraCards: _shiraCardsOf(msg),
+                                        shiraBadBlocks:
+                                            msg["shiraBadBlocks"] as int?,
                                       );
                                     },
                                   ),
                       ),
+
+                      // ملخص مسودة شيرا (مشتري فقط) — معلّق + إجماليات حية.
+                      _buildShiraDraftSummary(),
 
                       // مؤشر التحميل بتأثير توهج ذكي
                       if (_isLoading)
@@ -831,6 +905,235 @@ if (idToken == null || idToken.isEmpty) {
     );
   }
 
+  /// Message-level Shira cards: the new "shiraCards" list (multi-item
+  /// baskets, one card per proposed line) with fallback to the legacy
+  /// singular keys for older in-memory entries.
+  static List<Map<String, dynamic>> _shiraCardsOf(
+      Map<String, dynamic> msg) {
+    final raw = msg["shiraCards"];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((c) => c["shiraFp"] is String && c["shiraAction"] is Map)
+          .toList();
+    }
+    final fp = msg["shiraFp"];
+    final action = msg["shiraAction"];
+    if (fp is String && action is Map) {
+      return [
+        {
+          'shiraFp': fp,
+          'shiraAction': Map<String, dynamic>.from(action),
+          'shiraDup': msg["shiraDup"] == true,
+        }
+      ];
+    }
+    return const [];
+  }
+
+  /// Fingerprints of still-pending cards across visible messages — drives
+  /// the draft summary strip and batch confirm.
+  List<String> _shiraPendingFps() {
+    final out = <String>[];
+    for (final msg in _messages) {
+      if (msg["sender"] == "user") continue;
+      for (final card in _shiraCardsOf(msg)) {
+        final fp = card['shiraFp'] as String?;
+        if (fp == null || _shiraBusy.contains(fp)) continue;
+        final record = _shiraBridge.cached(fp);
+        if (record != null &&
+            record.status == ShiraCommandStatus.pending) {
+          out.add(fp);
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Draft summary strip (buyer only): pending Shira proposals + live cart
+  /// totals. Rebuilds on every setState AND on cart changes (via the cart
+  /// below it listens through Provider), so add/remove/qty edits reflect
+  /// immediately. Purely informational — applies nothing by itself.
+  Widget _buildShiraDraftSummary() {
+    if (widget.role != 'buyer') return const SizedBox.shrink();
+    CartProvider? cart;
+    try {
+      cart = Provider.of<CartProvider>(context);
+    } catch (_) {
+      cart = null;
+    }
+    final pending = _shiraPendingFps();
+    final lines = cart?.cartTotalQuantity ?? 0;
+    final total = cart?.finalTotal ?? 0.0;
+    if (pending.isEmpty && lines == 0) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141A28),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0x328AB4F8)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.shopping_basket_outlined,
+              size: 16, color: Color(0xFF8AB4F8)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'مسودة شيرا: ${pending.isEmpty ? 'لا مقترحات معلقة' : '${pending.length} بانتظار الموافقة'}'
+              ' • السلة: $lines صنف / الإجمالي ${total.toStringAsFixed(2)}',
+              style: const TextStyle(
+                  color: Color(0xFFE8EAED), fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Multi-card block: one confirmable card per proposed line (possibly
+  /// across sellers) + a batch bar. Partially-invalid baskets still show
+  /// their valid lines with a warning about the dropped blocks.
+  Widget _buildShiraCardsBlock(
+      List<Map<String, dynamic>> cards, int badBlocks) {
+    final pendingFps = <String>[];
+    for (final card in cards) {
+      final fp = card['shiraFp'] as String?;
+      if (fp == null) continue;
+      final record = _shiraBridge.cached(fp);
+      if (record != null &&
+          record.status == ShiraCommandStatus.pending &&
+          !(card['shiraDup'] == true)) {
+        pendingFps.add(fp);
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (badBlocks > 0)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 6),
+            child: Text(
+              'تنبيه: تجاهلنا بلوكًا غير صالح في نفس الرد — راجع الأصناف قبل التأكيد.',
+              style: TextStyle(color: Color(0xFFFDD663), fontSize: 12),
+            ),
+          ),
+        if (cards.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'اقتراح متعدد الأصناف (${cards.length}) — راجع كل سطر وأكّد.',
+              style: const TextStyle(
+                  color: Color(0xFF8AB4F8),
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold),
+            ),
+          ),
+        for (final card in cards)
+          _buildShiraActionCard(
+            card['shiraFp'] as String,
+            Map<String, dynamic>.from(card['shiraAction'] as Map),
+            card['shiraDup'] == true,
+          ),
+        if (pendingFps.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _shiraBatchBusy
+                        ? null
+                        : () => _confirmAllShira(pendingFps),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF1E88E5),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: Text(
+                        _shiraBatchBusy
+                            ? 'جارٍ تنفيذ الكل...'
+                            : 'تأكيد الكل (${pendingFps.length})',
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 13)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _shiraBatchBusy
+                        ? null
+                        : () => _rejectAllShira(pendingFps),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFFF28B82)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: const Text('رفض الكل',
+                        style: TextStyle(
+                            color: Color(0xFFF28B82), fontSize: 13)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Batch confirm: each card is STILL gated individually (fresh-price gate
+  /// + single-flight + persisted state). Already-executed or non-pending
+  /// cards are skipped — every approved line applies exactly once.
+  Future<void> _confirmAllShira(List<String> fps) async {
+    if (_shiraBatchBusy) return;
+    setState(() => _shiraBatchBusy = true);
+    try {
+      for (final fp in fps) {
+        final record = _shiraBridge.cached(fp);
+        if (record == null ||
+            record.status != ShiraCommandStatus.pending) {
+          continue;
+        }
+        await _confirmShiraAction(fp);
+      }
+    } finally {
+      if (mounted) setState(() => _shiraBatchBusy = false);
+    }
+  }
+
+  Future<void> _rejectAllShira(List<String> fps) async {
+    for (final fp in fps) {
+      await _rejectShiraCard(fp, silent: true);
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Explicit rejection: pending -> cancelled. The real cart is never
+  /// touched — rejection only ever marks a proposal that never executed.
+  Future<void> _rejectShiraCard(String fp, {bool silent = false}) async {
+    if (_shiraBusy.contains(fp)) return;
+    final record = _shiraBridge.cached(fp);
+    if (record == null) return;
+    final cancelled = await _shiraBridge.cancelProposal(
+      fingerprint: fp,
+      ownerId: _shiraOwnerId,
+      uid: widget.uid,
+    );
+    if (!silent && mounted) {
+      setState(() {
+        _shiraNotes[fp] = cancelled != null
+            ? 'تم رفض المقترح — لم تتغير السلة.'
+            : 'لا يمكن الرفض (خارج الحالة القابلة للرفض).';
+      });
+    } else if (mounted) {
+      setState(() {
+        _shiraNotes[fp] = 'تم رفض المقترح — لم تتغير السلة.';
+      });
+    }
+  }
+
   // تصميم فقاعة المحادثة المستقبلية
   Widget _buildMessageBubble({
     required String text,
@@ -838,9 +1141,9 @@ if (idToken == null || idToken.isEmpty) {
     bool isAudio = false,
     String? audioUrl,
     Map<String, dynamic>? fileData,
-    String? shiraFp,
-    Map<String, dynamic>? shiraAction,
-    bool shiraDup = false,
+    List<Map<String, dynamic>>? shiraCards,
+    int? shiraBadBlocks,
+    // Legacy singular key retired — cards travel in shiraCards above.
   }) {
     final bool isThisPlaying = _isPlayingAudio && _currentlyPlayingUrl == audioUrl;
 
@@ -909,8 +1212,8 @@ if (idToken == null || idToken.isEmpty) {
                 ],
               ],
             ),
-            if (shiraFp != null && shiraAction != null)
-              _buildShiraActionCard(shiraFp, shiraAction, shiraDup),
+            if (shiraCards != null && shiraCards.isNotEmpty)
+              _buildShiraCardsBlock(shiraCards, shiraBadBlocks ?? 0),
             if (fileData != null && fileData["url"] != null) ...[
               const SizedBox(height: 10),
               Container(
@@ -972,38 +1275,47 @@ if (idToken == null || idToken.isEmpty) {
     } catch (_) {}
   }
 
-  Future<Map<String, dynamic>> _registerShiraCard(
+  // Multi-card registration (basket replies): every valid block becomes
+  // one confirmable card; invalid blocks never drop the valid ones.
+  // Legacy single-card shape is preserved per card ({shiraFp, shiraAction,
+  // shiraDup}) inside the message-level "shiraCards" list.
+  Future<List<Map<String, dynamic>>> _registerShiraCards(
       String rawReply, String? replyId) async {
-    if (widget.role != 'buyer') return {};
-    if (!rawReply.contains('shira_action')) return {};
+    if (widget.role != 'buyer') return [];
+    if (!rawReply.contains('shira_action')) return [];
     try {
       final key = shiraReplyKey(replyId: replyId, replyText: rawReply);
-      final res = await _shiraBridge.registerReply(
+      final batch = await _shiraBridge.registerReplies(
         ownerId: _shiraOwnerId,
         uid: widget.uid,
         replyKey: key,
         replyText: rawReply,
       );
-      if (res == null) return {};
-      if (res.outcome == ShiraRegisterOutcome.duplicate) {
-        return {
-          'shiraFp': res.record.fingerprint,
-          'shiraAction': res.record.action.toJson(),
-          'shiraDup': true,
-        };
-      }
+      if (!batch.hasCards) return [];
       await _shiraBridge.supersedeOlderPending(
         ownerId: _shiraOwnerId,
         uid: widget.uid,
         keepReplyKey: key,
       );
       if (mounted) setState(() {});
-      return {
-        'shiraFp': res.record.fingerprint,
-        'shiraAction': res.record.action.toJson(),
-      };
+      return batch.registered
+          .map((r) => {
+                'shiraFp': r.record.fingerprint,
+                'shiraAction': r.record.action.toJson(),
+                'shiraDup': r.outcome == ShiraRegisterOutcome.duplicate,
+              })
+          .toList();
     } catch (_) {
-      return {};
+      return [];
+    }
+  }
+
+  int _shiraFailedBlocks(String rawReply) {
+    if (widget.role != 'buyer') return 0;
+    try {
+      return tryParseShiraActionBlocks(rawReply).failedBlocks;
+    } catch (_) {
+      return 0;
     }
   }
 
@@ -1022,8 +1334,15 @@ if (idToken == null || idToken.isEmpty) {
       final units = (data['units'] as List?) ?? const [];
       if (unitIndex < 0 || unitIndex >= units.length) return null;
       final unit = Map<String, dynamic>.from(units[unitIndex] as Map);
+      // Backend parity (buyerPricing.effectiveUnitPrice): unit.offerPrice
+      // -> doc.offerPrice -> unit.price. The card AND the confirm call must
+      // use the effective price, never a stale/higher list price.
+      final eff = shiraEffectiveOfferPrice(docData: data, unitIndex: unitIndex);
+      if (!eff.priceKnown) return null;
       return {
-        'price': (unit['price'] as num?)?.toDouble() ?? 0.0,
+        'price': eff.price,
+        'basePrice': eff.basePrice,
+        'hasDiscount': eff.hasDiscount,
         'stock': (unit['availableStock'] as num?)?.toInt() ?? 0,
         'status': '${data['status'] ?? ''}',
         'name': '${data['productName'] ?? 'صنف'}',
@@ -1381,24 +1700,49 @@ if (idToken == null || idToken.isEmpty) {
               'stock': (fresh['stock'] as num).toInt(),
             };
           }
+          final hasDiscount = fresh['hasDiscount'] == true;
+          final basePrice = fresh['basePrice'];
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${fresh['name']} • ${fresh['unit']} • السعر الحالي: ${fresh['price']} • المتاح: ${fresh['stock']}',
+                '${fresh['name']} • ${fresh['unit']} • السعر الحالي: ${fresh['price']}'
+                '${hasDiscount && basePrice != null ? ' (بدل $basePrice)' : ''} • المتاح: ${fresh['stock']}',
                 style: const TextStyle(
                     color: Color(0xFFE8EAED), fontSize: 12.5, height: 1.5),
               ),
               const SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: busy ? null : () => _confirmShiraAction(fp),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E88E5),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-                child: const Text('تأكيد التنفيذ',
-                    style: TextStyle(color: Colors.white, fontSize: 13)),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed:
+                          busy ? null : () => _confirmShiraAction(fp),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E88E5),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: const Text('تأكيد التنفيذ',
+                          style: TextStyle(
+                              color: Colors.white, fontSize: 13)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: busy ? null : () => _rejectShiraCard(fp),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFFF28B82)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: const Text('رفض',
+                          style: TextStyle(
+                              color: Color(0xFFF28B82), fontSize: 13)),
+                    ),
+                  ),
+                ],
               ),
             ],
           );

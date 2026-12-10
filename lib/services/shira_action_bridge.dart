@@ -126,7 +126,51 @@ ShiraActionParseResult tryParseShiraActionBlock(String replyText) {
   if (matches.length > 1) {
     return const ShiraActionParseResult.fail('ambiguous_multiple_blocks');
   }
-  final rawJson = matches.first.group(1)!.trim();
+  return _parseSingleActionJson(matches.first.group(1)!.trim());
+}
+
+/// Multi-item replies: one ```shira_action``` block PER proposed line
+/// (multi-seller baskets arrive as several blocks in one model reply).
+/// The legacy single-block parser above intentionally still rejects
+/// multi-block input; use this collector for the widget path so a basket
+/// reply is never silently dropped in full. Every block faces the SAME
+/// strict allow-list — failed blocks are counted, never smuggled in.
+class ShiraActionBlocksResult {
+  final List<ShiraAction> actions;
+  final int failedBlocks;
+  final List<String> errors;
+  const ShiraActionBlocksResult({
+    this.actions = const [],
+    this.failedBlocks = 0,
+    this.errors = const [],
+  });
+  bool get hasActions => actions.isNotEmpty;
+}
+
+ShiraActionBlocksResult tryParseShiraActionBlocks(String replyText) {
+  final pattern = RegExp(r'```shira_action\s*([\s\S]*?)```');
+  final matches = pattern.allMatches(replyText).toList();
+  if (matches.isEmpty) {
+    return const ShiraActionBlocksResult();
+  }
+  final actions = <ShiraAction>[];
+  final errors = <String>[];
+  for (final m in matches) {
+    final parsed = _parseSingleActionJson(m.group(1)!.trim());
+    if (parsed.isOk) {
+      actions.add(parsed.action!);
+    } else {
+      errors.add(parsed.error ?? 'invalid_block');
+    }
+  }
+  return ShiraActionBlocksResult(
+    actions: actions,
+    failedBlocks: errors.length,
+    errors: errors,
+  );
+}
+
+ShiraActionParseResult _parseSingleActionJson(String rawJson) {
   dynamic decoded;
   try {
     decoded = jsonDecode(rawJson);
@@ -377,6 +421,24 @@ enum ShiraBeginOutcome {
   alreadyRunning,
 }
 
+/// Outcome of [ShiraActionBridge.registerReplies]: every valid block in
+/// the reply becomes one registered card; invalid blocks never block the
+/// valid ones but are reported.
+class ShiraBatchRegisterResult {
+  final List<ShiraRegisterResult> registered;
+  final int failedBlocks;
+  final List<String> errors;
+  const ShiraBatchRegisterResult({
+    this.registered = const [],
+    this.failedBlocks = 0,
+    this.errors = const [],
+  });
+  bool get hasCards => registered.isNotEmpty;
+  int get readyCount => registered
+      .where((r) => r.outcome == ShiraRegisterOutcome.ready)
+      .length;
+}
+
 class ShiraBeginResult {
   final ShiraBeginOutcome outcome;
   final ShiraCommandRecord? record;
@@ -448,6 +510,110 @@ class ShiraActionBridge {
   }
 
   ShiraCommandRecord? cached(String fingerprint) => _cache[fingerprint];
+
+  /// Batch registration for multi-block basket replies. Each valid block is
+  /// registered through the SAME single-block path (identical fingerprint
+  /// semantics: a re-delivered reply collapses to duplicates, never to a
+  /// second execution). Failed blocks are counted in [failedBlocks] and
+  /// skipped — a partially valid basket still shows its valid lines.
+  Future<ShiraBatchRegisterResult> registerReplies({
+    required String ownerId,
+    required String uid,
+    required String replyKey,
+    required String replyText,
+    DateTime? at,
+  }) async {
+    final parsed = tryParseShiraActionBlocks(replyText);
+    final registered = <ShiraRegisterResult>[];
+    final seenFp = <String>{};
+    for (final action in parsed.actions) {
+      final fp = shiraActionFingerprint(
+          ownerId: ownerId,
+          uid: uid,
+          replyKey: replyKey,
+          action: action);
+      // Two identical blocks inside ONE reply collapse to a single card.
+      if (!seenFp.add(fp)) continue;
+      final one = await _registerParsedAction(
+        ownerId: ownerId,
+        uid: uid,
+        replyKey: replyKey,
+        action: action,
+        fingerprint: fp,
+        at: at,
+      );
+      if (one != null) registered.add(one);
+    }
+    return ShiraBatchRegisterResult(
+      registered: registered,
+      failedBlocks: parsed.failedBlocks,
+      errors: parsed.errors,
+    );
+  }
+
+  /// Shared tail of single + batch registration (parse already done).
+  Future<ShiraRegisterResult?> _registerParsedAction({
+    required String ownerId,
+    required String uid,
+    required String replyKey,
+    required ShiraAction action,
+    required String fingerprint,
+    DateTime? at,
+  }) async {
+    await _ensureLoaded();
+    if (ownerId.isEmpty || uid.isEmpty) return null;
+    final existing = _cache[fingerprint];
+    if (existing != null) {
+      return ShiraRegisterResult(ShiraRegisterOutcome.duplicate, existing);
+    }
+    final timestamp = at ?? _now();
+    final record = ShiraCommandRecord(
+      fingerprint: fingerprint,
+      ownerId: ownerId,
+      uid: uid,
+      replyKey: replyKey,
+      action: action,
+      status: ShiraCommandStatus.pending,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    );
+    await _persist(record);
+    return ShiraRegisterResult(ShiraRegisterOutcome.ready, record);
+  }
+
+  /// Pending proposals of one identity, oldest first — drives the draft
+  /// summary strip and batch confirm. Read-only.
+  Future<List<ShiraCommandRecord>> pendingRecords({
+    required String ownerId,
+    required String uid,
+  }) async {
+    await _ensureLoaded();
+    final out = _cache.values
+        .where((r) =>
+            r.status == ShiraCommandStatus.pending &&
+            r.ownerId == ownerId &&
+            r.uid == uid)
+        .toList();
+    out.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return out;
+  }
+
+  /// Explicit user rejection: pending -> cancelled. Nothing is applied to
+  /// the cart (rejection only ever touches records that never executed).
+  /// Non-pending or foreign records are left untouched (returns null).
+  Future<ShiraCommandRecord?> cancelProposal({
+    required String fingerprint,
+    required String ownerId,
+    required String uid,
+  }) async {
+    await _ensureLoaded();
+    final record = _cache[fingerprint];
+    if (record == null) return null;
+    if (record.status != ShiraCommandStatus.pending) return null;
+    if (record.ownerId != ownerId || record.uid != uid) return null;
+    return _setStatus(fingerprint, ShiraCommandStatus.cancelled,
+        evidence: 'user_rejected');
+  }
 
   /// Mark `executing` and persist BEFORE the caller invokes the official
   /// cart function. Returns non-ok unless the transition is legal.
