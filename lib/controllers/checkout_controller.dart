@@ -19,6 +19,37 @@ const Color kDebugColor = Color(0xFFF39C12);
 // ===================================================================
 // دالة مساعدة لتنظيف الكائن (إزالة الحقول التي تحمل null) لضمان سلامة البيانات
 // ===================================================================
+/// P0-3: idempotency key for one checkout attempt. Random per attempt —
+/// the server binds (uid, key) to exactly one committed result, so a retry
+/// after an ambiguous failure (timeout, dropped connection) returns the
+/// original orders instead of creating duplicates. Charset matches the
+/// server validator: [A-Za-z0-9_-]{8,128}.
+final Random _idemRandom = Random();
+String newCheckoutAttemptKey() {
+  final t = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+  final r = _idemRandom.nextInt(1 << 32).toRadixString(36);
+  return 'k$t$r';
+}
+
+/// Stable signature of the cart content driving one checkout attempt: the
+/// screen rotates the attempt key whenever this changes, so a modified
+/// cart never reuses a key bound to a different payload server-side.
+String checkoutCartSignature(List<Map<String, dynamic>> orders) {
+  final sorted = [...orders]
+    ..sort((a, b) => '${a['sellerId']}'.compareTo('${b['sellerId']}'));
+  final parts = <String>[];
+  for (final o in sorted) {
+    final items = (o['items'] as List? ?? []);
+    final ip = items.map((e) {
+      final m = Map<String, dynamic>.from(e as Map);
+      return "${m['offerId'] ?? m['productId']}:${m['quantity']}:${m['price']}";
+    }).toList()
+      ..sort();
+    parts.add("${o['sellerId']}|${ip.join(',')}");
+  }
+  return parts.join(';');
+}
+
 Map<String, dynamic> removeNullValues(Map<String, dynamic> obj) {
   final Map<String, dynamic> cleanObj = {};
   obj.forEach((key, value) {
@@ -234,6 +265,9 @@ class CheckoutController {
         required dynamic selectedPaymentMethod,
         // ملاحظة العميل (اختيارية): تُحفظ فقط عند وجود نص، وإلا لا تُكتب إطلاقًا.
         String? customerNotes,
+        // P0-3: attempt key owned by the caller (screen keeps one per cart
+        // state so retries reuse it; falls back to a fresh key per call).
+        String? idempotencyKey,
         // Test seams: defaults preserve the production wiring exactly.
         FirebaseFirestore? firestore,
         Future<List<String>> Function(Map<String, dynamic> payload)? secureOrdersHandler,
@@ -444,6 +478,8 @@ class CheckoutController {
                     'userId': safeLoggedUser['id'],
                     'ordersData': allOrdersData,
                     'cashbackToReserve': discountUsed, // نقاط التأمين / الكاش باك المراد حجزها وإدارتها بالسيرفر
+                    // P0-3: binds this attempt to one server-side result.
+                    'idempotencyKey': idempotencyKey ?? newCheckoutAttemptKey(),
                     'total_insurance_points': discountUsed,
                     'action': 'lock_assets',
                     'checkoutId': 'CH-${safeLoggedUser['id']}-${DateTime.now().millisecondsSinceEpoch}',

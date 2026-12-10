@@ -46,6 +46,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   bool _isConsumer = false;
   bool _useCashback = false;
   bool _isLoading = true;
+  // P0-3: one idempotency key per checkout attempt. Reused across retries
+  // of the SAME cart (server returns the original result instead of a
+  // duplicate); rotated whenever the cart content changes.
+  String? _attemptKey;
+  String? _attemptSig;
   bool _checkoutStartedLogged = false;
 
   @override
@@ -233,12 +238,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     // 🟢🟢 Modification: تمرير _groupedSellerOrders بدلاً من _checkoutOrders 🟢🟢
     // Phase 1 telemetry: idempotency key for this checkout attempt.
     final String checkoutAttemptId = 'co-${DateTime.now().millisecondsSinceEpoch}';
+    // P0-3: stable attempt key — same cart retries reuse it, cart edits rotate it.
+    final String cartSig = checkoutCartSignature(_groupedSellerOrders);
+    if (_attemptKey == null || _attemptSig != cartSig) {
+      _attemptKey = newCheckoutAttemptKey();
+      _attemptSig = cartSig;
+    }
     final success = await CheckoutController.placeOrder(
         context: context,
         // _checkoutOrders كانت قائمة مسطحة، الآن نمرر الهيكل المجمع
         checkoutOrders: _groupedSellerOrders, // 🟢 تم التعديل هنا 🟢
         loggedUser: _loggedUser,
         customerNotes: _customerNotes,
+        idempotencyKey: _attemptKey,
         originalOrderTotal: _originalOrderTotal,
         currentCashback: _currentCashback,
         finalTotalAmount: _finalTotalAmount,
