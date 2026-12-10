@@ -63,6 +63,40 @@ String? extractDraftIdFromReply(String replyText) {
   return m.group(1);
 }
 
+/// Server-verified draft echo (P0-2 contract): the backend echoes top-level
+/// `{draftId, draftStatus, conversationId?}` in the JSON reply. Prefer this
+/// over prose parsing — it passed server ownership/expiry/status checks.
+/// Prose capture stays only as fallback for pre-contract servers.
+/// Returns the ids to persist (null = keep current, never an error).
+class ShiraDraftEcho {
+  final String? draftId;
+  final String? conversationId;
+  const ShiraDraftEcho({this.draftId, this.conversationId});
+  bool get isEmpty => draftId == null && conversationId == null;
+}
+
+bool _looksLikeDraftId(String? v) {
+  if (v == null) return false;
+  final t = v.trim();
+  return t.startsWith('d_') && t.length >= 4 && t.length <= 64;
+}
+
+bool _looksLikeConversationId(String? v) {
+  if (v == null) return false;
+  final t = v.trim();
+  return t.startsWith('c_') && t.length >= 4 && t.length <= 128;
+}
+
+ShiraDraftEcho harvestShiraDraftEcho(Map<String, dynamic>? json) {
+  if (json == null) return const ShiraDraftEcho();
+  final d = json['draftId']?.toString();
+  final c = json['conversationId']?.toString();
+  return ShiraDraftEcho(
+    draftId: _looksLikeDraftId(d) ? d!.trim() : null,
+    conversationId: _looksLikeConversationId(c) ? c!.trim() : null,
+  );
+}
+
 /// Backend `effectiveUnitPrice` precedence, mirrored client-side:
 /// unit.offerPrice -> doc.offerPrice -> unit.price.
 /// `priceKnown` is false when no positive price exists anywhere (fail-closed,

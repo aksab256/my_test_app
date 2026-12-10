@@ -268,6 +268,29 @@ void main() {
       expect(extractDraftIdFromReply('draftId: 123'), isNull);
     });
 
+    test('server echo harvest beats prose parsing', () {
+      final echo = harvestShiraDraftEcho({
+        'draftId': 'd_live_9',
+        'draftStatus': 'modified',
+        'conversationId': 'c_buyer9_1',
+      });
+      expect(echo.isEmpty, isFalse);
+      expect(echo.draftId, 'd_live_9');
+      expect(echo.conversationId, 'c_buyer9_1');
+
+      expect(harvestShiraDraftEcho(null).isEmpty, isTrue);
+      expect(harvestShiraDraftEcho({}).isEmpty, isTrue);
+      // Garbage never overwrites the persisted session.
+      expect(harvestShiraDraftEcho({'draftId': 'oops'}).draftId, isNull);
+      expect(
+          harvestShiraDraftEcho(
+              {'draftId': ' d_live_9 ', 'conversationId': '  '}).draftId,
+          'd_live_9');
+      expect(
+          harvestShiraDraftEcho({'conversationId': '  '}).conversationId,
+          isNull);
+    });
+
     test('session serialization round-trip', () {
       final s = ShiraDraftSession(
           conversationId: 'c1', activeDraftId: 'd_a_b');

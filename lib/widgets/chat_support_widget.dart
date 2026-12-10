@@ -479,6 +479,16 @@ if (idToken == null || idToken.isEmpty) {
         request.fields['role'] = widget.role;
         if (outboundMessage.isNotEmpty) {
           request.fields['message'] = outboundMessage;
+          // P0-2 contract: top-level ids the server validates and echoes.
+          // Old servers ignore unknown fields; the trailer stays as fallback.
+          if (widget.role == 'buyer') {
+            if ((_shiraConversationId ?? '').isNotEmpty) {
+              request.fields['conversationId'] = _shiraConversationId!;
+            }
+            if ((_shiraActiveDraftId ?? '').isNotEmpty) {
+              request.fields['draftId'] = _shiraActiveDraftId!;
+            }
+          }
         }
 
         final file = await http.MultipartFile.fromPath(
@@ -507,6 +517,9 @@ if (idToken == null || idToken.isEmpty) {
             if (shiraLat != null && shiraLng != null) "lat": shiraLat,
             if (shiraLng != null && shiraLat != null) "lng": shiraLng,
             "role": widget.role,
+            // P0-2 contract: top-level ids the server validates and echoes.
+            if (widget.role == 'buyer') "conversationId": _shiraConversationId,
+            if (widget.role == 'buyer') "draftId": _shiraActiveDraftId,
             "message": outboundMessage,
           }),
         ).timeout(
@@ -550,7 +563,25 @@ if (idToken == null || idToken.isEmpty) {
         // NEXT turn resumes the same server draft (client-side only —
         // never shown, never saved to the visible history).
         if (widget.role == 'buyer') {
-          final capturedDraft = extractDraftIdFromReply(rawReply);
+          // P0-2 contract first: server-verified echo wins over prose parsing.
+          final echo = harvestShiraDraftEcho(
+              data is Map<String, dynamic> ? data : null);
+          bool echoUpdated = false;
+          if (echo.draftId != null &&
+              echo.draftId != _shiraActiveDraftId) {
+            _shiraActiveDraftId = echo.draftId;
+            echoUpdated = true;
+          }
+          final echoedConv = echo.conversationId;
+          if (echoedConv != null &&
+              echoedConv.isNotEmpty &&
+              echoedConv != _shiraConversationId) {
+            _shiraConversationId = echoedConv;
+            echoUpdated = true;
+          }
+          if (echoUpdated) await _saveShiraDraftSession();
+          final capturedDraft =
+              echoUpdated ? null : extractDraftIdFromReply(rawReply);
           if (capturedDraft != null && capturedDraft != _shiraActiveDraftId) {
             _shiraActiveDraftId = capturedDraft;
             await _saveShiraDraftSession();
