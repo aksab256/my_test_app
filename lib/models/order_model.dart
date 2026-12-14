@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:my_test_app/models/buyer_details_model.dart';
 import 'package:my_test_app/models/order_item_model.dart';
+import 'package:my_test_app/utils/buyer_share.dart';
 
 class OrderModel {
   final String id;
@@ -85,10 +86,27 @@ class OrderModel {
     final double netTotal = (data['finalAmount'] as num?)?.toDouble() ?? 0.0;
     final double subtotal = (data['subtotalPrice'] as num?)?.toDouble() ?? netTotal;
 
+    // Buyer pickup coords live in deliveryLocation (or legacy customerLatLng).
+    // They belong to the buyer — never replaced with the seller location.
+    double? consumerLat;
+    double? consumerLng;
+    final deliveryLocation = data['deliveryLocation'];
+    if (deliveryLocation is Map) {
+      consumerLat = parseBuyerCoord(deliveryLocation['lat']);
+      consumerLng = parseBuyerCoord(deliveryLocation['lng']);
+    }
+    final legacyPoint = data['customerLatLng'];
+    if ((consumerLat == null || consumerLng == null) && legacyPoint is GeoPoint) {
+      consumerLat ??= legacyPoint.latitude;
+      consumerLng ??= legacyPoint.longitude;
+    }
+
     final buyerInfo = BuyerDetailsModel(
       name: data['customerName'] ?? 'عميل مستهلك',
       phone: data['customerPhone'] ?? '',
       address: data['deliveryAddress'] ?? data['customerAddress'] ?? 'عنوان المستهلك',
+      lat: consumerLat,
+      lng: consumerLng,
     );
 
     // تحويل الأصناف مع مراعاة الحقول الموجودة في الـ OrderItemModel فقط
@@ -141,4 +159,3 @@ class OrderModel {
     }
   }
 }
-

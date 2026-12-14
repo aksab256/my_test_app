@@ -5,6 +5,8 @@ import 'package:my_test_app/models/order_model.dart';
 import 'package:my_test_app/services/excel_exporter.dart';
 import 'package:my_test_app/screens/invoice_screen.dart';
 import 'package:my_test_app/services/user_session.dart';
+import 'package:my_test_app/utils/buyer_share.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:sizer/sizer.dart';
 
 class OrdersScreen extends StatefulWidget {
@@ -208,7 +210,21 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 Row(
                   children: [
                     Expanded(child: _buildInfoItem(Icons.phone, order.buyerDetails.phone, Colors.blue)),
-                    IconButton(onPressed: () {}, icon: Icon(Icons.call, color: Colors.green, size: 22.sp)),
+                    Builder(builder: (context) {
+                      final telUri = buyerTelUri(order.buyerDetails.phone);
+                      return IconButton(
+                        tooltip: telUri == null
+                            ? 'رقم هاتف المشتري غير متوفر'
+                            : 'اتصال بالمشتري',
+                        onPressed: telUri == null ? null : () => _callBuyer(order),
+                        icon: Icon(Icons.call, color: Colors.green, size: 22.sp),
+                      );
+                    }),
+                    IconButton(
+                      tooltip: 'مشاركة بيانات المشتري على WhatsApp',
+                      onPressed: () => _shareBuyerViaWhatsApp(order),
+                      icon: Icon(Icons.share, color: const Color(0xFF25D366), size: 22.sp),
+                    ),
                   ],
                 ),
                 _buildInfoItem(Icons.location_on, order.buyerDetails.address, Colors.redAccent),
@@ -245,6 +261,89 @@ class _OrdersScreenState extends State<OrdersScreen> {
         ],
       ),
     );
+  }
+
+  /// Dials THIS order's buyer via `tel:` + url_launcher (already in use
+  /// project-wide). The number comes from [order.buyerDetails] only.
+  Future<void> _callBuyer(OrderModel order) async {
+    final telUri = buyerTelUri(order.buyerDetails.phone);
+    if (telUri == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('رقم هاتف المشتري غير متوفر لهذا الطلب',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Cairo')),
+      ));
+      return;
+    }
+    try {
+      if (await canLaunchUrl(telUri)) {
+        await launchUrl(telUri);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تعذر فتح تطبيق الاتصال على هذا الجهاز',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontFamily: 'Cairo')),
+        ));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('تعذر فتح تطبيق الاتصال على هذا الجهاز',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Cairo')),
+      ));
+    }
+  }
+
+  /// Shares THIS order's buyer handover data over WhatsApp (contact picker,
+  /// no fixed recipient) so the seller can forward it to the delivery driver.
+  /// All fields come from [order.buyerDetails] only — never the seller device.
+  Future<void> _shareBuyerViaWhatsApp(OrderModel order) async {
+    final buyer = order.buyerDetails;
+    if (!hasUsableBuyerPhone(buyer.phone)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('رقم هاتف المشتري غير متوفر لهذا الطلب',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Cairo')),
+      ));
+      return;
+    }
+    if (buyerMapsUrl(buyer.lat, buyer.lng) == null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'لا توجد إحداثيات موقع محفوظة لهذا الطلب — ستُشارك البيانات بدون رابط موقع',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Cairo')),
+      ));
+    }
+    final message = buildBuyerShareMessage(
+      name: buyer.name,
+      phone: buyer.phone.trim(),
+      lat: buyer.lat,
+      lng: buyer.lng,
+    );
+    final uri =
+        Uri.parse('https://wa.me/?text=${Uri.encodeComponent(message)}');
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تعذر فتح WhatsApp على هذا الجهاز',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontFamily: 'Cairo')),
+        ));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('تعذر فتح WhatsApp على هذا الجهاز',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontFamily: 'Cairo')),
+      ));
+    }
   }
 
   Widget _buildInfoItem(IconData icon, String text, Color col) {
